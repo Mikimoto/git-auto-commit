@@ -126,7 +126,7 @@ generate_commit_messages_gemini() {
         return
     fi
     
-    local prompt="Based on the following git diff, generate exactly 5 commit messages following conventional commit format (type: description). Types can be: feat, fix, docs, style, refactor, perf, test, build, ci, chore. Return ONLY a JSON array of 5 commit message strings, nothing else. Example format: [\"feat: add new feature\", \"fix: resolve bug in module\", \"refactor: improve code structure\", \"test: add unit tests\", \"docs: update documentation\"]
+    local prompt="Based on the following git diff, generate exactly 5 commit messages with scope and 5 commit messages without scope following conventional commit format (type(scope): description). Types can be: feat, fix, docs, style, refactor, test, chore. Return ONLY a JSON array of 5 commit message strings, nothing else. Example format: [\"feat: add new feature\", \"fix: resolve bug in module\", \"refactor: improve code structure\", \"test: add unit tests\", \"docs: update documentation\"]
 
 Git diff:
 $diff_summary"
@@ -310,11 +310,31 @@ generate_fallback_messages() {
     local first_file
     first_file=$(echo "$changed_files" | head -1 | xargs basename 2>/dev/null || echo "files")
     
-    # 生成基本的 commit messages
-    echo "feat: Update $first_file"
-    echo "fix: Fix issues in $file_count file(s)"
-    echo "refactor: Refactor $first_file"
-    echo "chore: Update $file_count file(s)"
+    # 嘗試從檔案路徑推測模組名稱（取目錄名或檔名前綴）
+    local module=""
+    local first_path
+    first_path=$(echo "$changed_files" | head -1)
+    
+    if [[ "$first_path" == *"/"* ]]; then
+        # 有路徑，取第一層目錄或最後一層目錄作為模組
+        module=$(echo "$first_path" | cut -d'/' -f1)
+        if [ "$module" == "src" ] || [ "$module" == "lib" ] || [ "$module" == "test" ]; then
+            # 如果是通用目錄，取下一層
+            module=$(echo "$first_path" | cut -d'/' -f2 | cut -d'.' -f1)
+        fi
+    else
+        # 沒有路徑，從檔名推測
+        module=$(echo "$first_file" | cut -d'.' -f1 | cut -d'_' -f1)
+    fi
+    
+    # 如果推測失敗，使用通用名稱
+    [ -z "$module" ] && module="core"
+    
+    # 生成基本的 commit messages（帶 scope）
+    echo "feat($module): Update $first_file"
+    echo "fix($module): Fix issues in $file_count file(s)"
+    echo "refactor($module): Refactor $first_file"
+    echo "chore($module): Update $file_count file(s)"
     echo "docs: Update documentation"
 }
 

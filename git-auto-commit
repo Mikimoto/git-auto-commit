@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 
 # git-auto-commit - AI 輔助生成 commit message 的 Git subcommand
-# 
+#
 # 支援的 AI 服務：
 #   - Google Gemini (設定 GEMINI_API_KEY)
-#     - 預設使用 gemini-2.5-flash (快速且免費)
+#     - 預設使用 gemini-flash-latest (快速且免費)
 #     - 可透過 GEMINI_MODEL 環境變數指定模型 (如 gemini-2.5-pro)
 #   - Anthropic Claude (設定 ANTHROPIC_API_KEY)
 #   - OpenAI GPT (設定 OPENAI_API_KEY)
@@ -27,66 +27,66 @@ NC='\033[0m' # No Color
 
 # 檢查必要工具
 check_dependencies() {
-    local missing_tools=()
-    
-    if ! command -v fzf &> /dev/null; then
-        missing_tools+=("fzf")
-    fi
-    
-    if ! command -v jq &> /dev/null; then
-        missing_tools+=("jq")
-    fi
-    
-    if [ ${#missing_tools[@]} -gt 0 ]; then
-        echo -e "${RED}錯誤：缺少必要工具：${missing_tools[*]}${NC}"
-        echo "請先安裝這些工具："
-        echo "  brew install fzf jq  # macOS"
-        echo "  sudo apt-get install fzf jq  # Ubuntu/Debian"
-        exit 1
-    fi
+  local missing_tools=()
+
+  if ! command -v fzf &>/dev/null; then
+    missing_tools+=("fzf")
+  fi
+
+  if ! command -v jq &>/dev/null; then
+    missing_tools+=("jq")
+  fi
+
+  if [ ${#missing_tools[@]} -gt 0 ]; then
+    echo -e "${RED}錯誤：缺少必要工具：${missing_tools[*]}${NC}"
+    echo "請先安裝這些工具："
+    echo "  brew install fzf jq  # macOS"
+    echo "  sudo apt-get install fzf jq  # Ubuntu/Debian"
+    exit 1
+  fi
 }
 
 # 檢查是否有 staged changes
 check_staged_changes() {
-    if ! git diff --cached --quiet; then
-        return 0
-    else
-        echo -e "${YELLOW}沒有 staged changes。請先使用 git add 加入變更。${NC}"
-        exit 1
-    fi
+  if ! git diff --cached --quiet; then
+    return 0
+  else
+    echo -e "${YELLOW}沒有 staged changes。請先使用 git add 加入變更。${NC}"
+    exit 1
+  fi
 }
 
 # 取得 git diff 的摘要
 get_diff_summary() {
-    local diff_content
-    diff_content=$(git diff --staged --stat)
-    
-    # 限制 diff 內容長度，避免 API 請求過大
-    local full_diff
-    full_diff=$(git diff --staged)
-    
-    # 如果 diff 太長，只取前 3000 字元
-    if [ ${#full_diff} -gt 3000 ]; then
-        full_diff="${full_diff:0:3000}...[truncated]"
-    fi
-    
-    echo "$diff_content"
-    echo "---"
-    echo "$full_diff"
+  local diff_content
+  diff_content=$(git diff --staged --stat)
+
+  # 限制 diff 內容長度，避免 API 請求過大
+  local full_diff
+  full_diff=$(git diff --staged)
+
+  # 如果 diff 太長，只取前 3000 字元
+  if [ ${#full_diff} -gt 3000 ]; then
+    full_diff="${full_diff:0:3000}...[truncated]"
+  fi
+
+  echo "$diff_content"
+  echo "---"
+  echo "$full_diff"
 }
 
 # 使用 OpenAI API 生成 commit messages
 generate_commit_messages_openai() {
-    local diff_summary="$1"
-    local api_key="${OPENAI_API_KEY}"
-    
-    if [ -z "$api_key" ]; then
-        echo -e "${RED}錯誤：請設定 OPENAI_API_KEY 環境變數${NC}"
-        echo "export OPENAI_API_KEY='your-api-key'"
-        exit 1
-    fi
-    
-    local prompt="Based on the following git diff, generate 5 different commit messages. Each message should:
+  local diff_summary="$1"
+  local api_key="${OPENAI_API_KEY}"
+
+  if [ -z "$api_key" ]; then
+    echo -e "${RED}錯誤：請設定 OPENAI_API_KEY 環境變數${NC}"
+    echo "export OPENAI_API_KEY='your-api-key'"
+    exit 1
+  fi
+
+  local prompt="Based on the following git diff, generate 5 different commit messages. Each message should:
 1. Follow conventional commit format (type: description)
 2. Be concise but descriptive
 3. Types can be: feat, fix, docs, style, refactor, perf, test, build, ci, chore
@@ -95,410 +95,412 @@ generate_commit_messages_openai() {
 Git diff:
 $diff_summary"
 
-    local response
-    response=$(curl -s https://api.openai.com/v1/chat/completions \
-        -H "Content-Type: application/json" \
-        -H "Authorization: Bearer $api_key" \
-        -d "$(jq -n \
-            --arg prompt "$prompt" \
-            '{
+  local response
+  response=$(curl -s https://api.openai.com/v1/chat/completions \
+    -H "Content-Type: application/json" \
+    -H "Authorization: Bearer $api_key" \
+    -d "$(jq -n \
+      --arg prompt "$prompt" \
+      '{
                 model: "gpt-3.5-turbo",
                 messages: [{role: "system", content: "You are a helpful assistant that generates git commit messages."}, {role: "user", content: $prompt}],
                 temperature: 0.7,
                 max_tokens: 300
             }')")
-    
-    # 解析回應並提取 commit messages
-    echo "$response" | jq -r '.choices[0].message.content' | jq -r '.[]' 2>/dev/null || {
-        echo -e "${RED}AI 生成失敗，使用預設選項${NC}" >&2
-        generate_fallback_messages "$diff_summary"
-    }
+
+  # 解析回應並提取 commit messages
+  echo "$response" | jq -r '.choices[0].message.content' | jq -r '.[]' 2>/dev/null || {
+    echo -e "${RED}AI 生成失敗，使用預設選項${NC}" >&2
+    generate_fallback_messages "$diff_summary"
+  }
 }
 
 # 使用 Google Gemini API 生成 commit messages
 generate_commit_messages_gemini() {
-    local diff_summary="$1"
-    local api_key="${GEMINI_API_KEY}"
-    
-    if [ -z "$api_key" ]; then
-        echo -e "${YELLOW}未設定 GEMINI_API_KEY，嘗試使用其他 API...${NC}" >&2
-        generate_commit_messages_claude "$diff_summary"
-        return
-    fi
-    
-    local prompt="Based on the following git diff, generate exactly 5 commit messages with scope and 5 commit messages without scope following conventional commit format (type(scope): description). Types can be: feat, fix, docs, style, refactor, test, chore. Return ONLY a JSON array of 5 commit message strings, nothing else. Example format: [\"feat: add new feature\", \"fix: resolve bug in module\", \"refactor: improve code structure\", \"test: add unit tests\", \"docs: update documentation\"]
+  local diff_summary="$1"
+  local api_key="${GEMINI_API_KEY}"
+
+  if [ -z "$api_key" ]; then
+    echo -e "${YELLOW}未設定 GEMINI_API_KEY，嘗試使用其他 API...${NC}" >&2
+    generate_commit_messages_claude "$diff_summary"
+    return
+  fi
+
+  local prompt="Based on the following git diff, generate exactly 5 commit messages with scope and 5 commit messages without scope following conventional commit format (type(scope): description). Types can be: feat, fix, docs, style, refactor, test, chore. Return ONLY a JSON array of 5 commit message strings, nothing else. Example format: [\"feat: add new feature\", \"fix: resolve bug in module\", \"refactor: improve code structure\", \"test: add unit tests\", \"docs: update documentation\"]
 
 Git diff:
 $diff_summary"
 
-    # 使用 gemini-2.5-flash (更快且免費) 或使用者指定的模型
-    local model="${GEMINI_MODEL:-gemini-2.5-flash}"
-    
-    # 如果設定了 DEBUG 模式，顯示更多資訊
-    if [ -n "${DEBUG}" ]; then
-        echo -e "${BLUE}[DEBUG] 使用模型: $model${NC}" >&2
-        echo -e "${BLUE}[DEBUG] API URL: https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent${NC}" >&2
-    fi
-    
-    # 建立請求 JSON
-    local request_json
-    request_json=$(jq -n \
-        --arg prompt "$prompt" \
-        '{
+  # 使用 gemini-flash-latest (更快且免費) 或使用者指定的模型
+  local model="${GEMINI_MODEL:-gemini-flash-latest}"
+
+  # 如果設定了 DEBUG 模式，顯示更多資訊
+  if [ -n "${DEBUG}" ]; then
+    echo -e "${BLUE}[DEBUG] 使用模型: $model${NC}" >&2
+    echo -e "${BLUE}[DEBUG] API URL: https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent${NC}" >&2
+  fi
+
+  # 建立請求 JSON
+  local request_json
+  request_json=$(jq -n \
+    --arg prompt "$prompt" \
+    '{
             contents: [{
                 parts: [{
                     text: $prompt
                 }]
             }]
         }')
-    
-    # 執行 curl 請求
-    local response
-    local http_code
-    response=$(curl -s -w "\n__HTTP_CODE__:%{http_code}" \
-        "https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=$api_key" \
-        -H "Content-Type: application/json" \
-        -d "$request_json")
-    
-    # 分離 HTTP 狀態碼和回應內容
-    http_code=$(echo "$response" | grep "__HTTP_CODE__:" | cut -d: -f2)
-    response=$(echo "$response" | sed '/__HTTP_CODE__:/d')
-    
-    # DEBUG: 顯示詳細資訊
-    if [ -n "${DEBUG}" ]; then
-        echo -e "${BLUE}[DEBUG] HTTP 狀態碼: $http_code${NC}" >&2
-        echo -e "${BLUE}[DEBUG] API 原始回應長度: ${#response} 字元${NC}" >&2
-        if [ ${#response} -gt 0 ]; then
-            echo -e "${BLUE}[DEBUG] API 回應內容:${NC}" >&2
-            echo "$response" | jq '.' 2>/dev/null || echo "$response" >&2
-        else
-            echo -e "${RED}[DEBUG] API 回應為空${NC}" >&2
-        fi
-    fi
-    
-    # 檢查 HTTP 狀態碼
-    if [ "$http_code" != "200" ]; then
-        echo -e "${RED}Gemini API HTTP 錯誤: $http_code${NC}" >&2
-        if [ "$http_code" == "404" ]; then
-            echo -e "${YELLOW}模型 '$model' 可能不存在${NC}" >&2
-            echo -e "${YELLOW}請使用: export GEMINI_MODEL=\"gemini-2.5-flash\"${NC}" >&2
-        elif [ "$http_code" == "403" ]; then
-            echo -e "${YELLOW}API Key 可能無效或沒有權限${NC}" >&2
-        fi
-        generate_commit_messages_claude "$diff_summary"
-        return
-    fi
-    
-    # 檢查 API 錯誤
-    local error_msg
-    error_msg=$(echo "$response" | jq -r '.error.message' 2>/dev/null)
-    if [ -n "$error_msg" ] && [ "$error_msg" != "null" ]; then
-        echo -e "${RED}Gemini API 錯誤: $error_msg${NC}" >&2
-        
-        # 如果是模型錯誤，建議使用正確的模型
-        if [[ "$error_msg" == *"not found"* ]] || [[ "$error_msg" == *"not supported"* ]]; then
-            echo -e "${YELLOW}提示: 嘗試使用 gemini-2.5-flash 或 gemini-2.5-pro${NC}" >&2
-            echo -e "${YELLOW}設定: export GEMINI_MODEL=\"gemini-2.5-flash\"${NC}" >&2
-        fi
-        
-        generate_commit_messages_claude "$diff_summary"
-        return
-    fi
-    
-    # Gemini 回應格式較複雜，需要特別處理
-    local content
-    content=$(echo "$response" | jq -r '.candidates[0].content.parts[0].text' 2>/dev/null)
-    
-    if [ -n "$content" ] && [ "$content" != "null" ]; then
-        # DEBUG: 顯示提取的內容
-        if [ -n "${DEBUG}" ]; then
-            echo -e "${BLUE}[DEBUG] 提取的內容:${NC}" >&2
-            echo "$content" >&2
-        fi
-        
-        # 清理可能的 markdown 代碼塊標記和多餘空白
-        content=$(echo "$content" | sed 's/```json//g' | sed 's/```//g' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
-        
-        # 嘗試多種解析方式
-        local parsed_messages=""
-        
-        # 方法 1: 直接解析 JSON array
-        parsed_messages=$(echo "$content" | jq -r '.[]' 2>/dev/null)
-        
-        # 方法 2: 如果失敗，嘗試提取 JSON array（可能被其他文字包圍）
-        if [ -z "$parsed_messages" ]; then
-            # 嘗試提取 [...] 格式的 JSON
-            local json_array
-            json_array=$(echo "$content" | grep -o '\[.*\]' | head -1)
-            if [ -n "$json_array" ]; then
-                parsed_messages=$(echo "$json_array" | jq -r '.[]' 2>/dev/null)
-            fi
-        fi
-        
-        # 方法 3: 如果還是失敗，直接匹配 commit message 格式
-        if [ -z "$parsed_messages" ]; then
-            parsed_messages=$(echo "$content" | grep -oE '"(feat|fix|docs|style|refactor|perf|test|build|ci|chore):[^"]*"' | sed 's/"//g' | head -5)
-        fi
-        
-        # 方法 4: 最後嘗試不帶引號的格式
-        if [ -z "$parsed_messages" ]; then
-            parsed_messages=$(echo "$content" | grep -E '^[[:space:]]*(feat|fix|docs|style|refactor|perf|test|build|ci|chore):' | sed 's/^[[:space:]]*//' | head -5)
-        fi
-        
-        if [ -n "$parsed_messages" ]; then
-            echo "$parsed_messages"
-        else
-            echo -e "${RED}無法解析 Gemini 回應格式，切換到其他 API${NC}" >&2
-            if [ -n "${DEBUG}" ]; then
-                echo -e "${YELLOW}[DEBUG] 無法解析的內容: $content${NC}" >&2
-            fi
-            generate_commit_messages_claude "$diff_summary"
-        fi
+
+  # 執行 curl 請求
+  local response
+  local http_code
+  response=$(curl -s -w "\n__HTTP_CODE__:%{http_code}" \
+    "https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=$api_key" \
+    -H "Content-Type: application/json" \
+    -d "$request_json")
+
+  # 分離 HTTP 狀態碼和回應內容
+  http_code=$(echo "$response" | grep "__HTTP_CODE__:" | cut -d: -f2)
+  response=$(echo "$response" | sed '/__HTTP_CODE__:/d')
+
+  # DEBUG: 顯示詳細資訊
+  if [ -n "${DEBUG}" ]; then
+    echo -e "${BLUE}[DEBUG] HTTP 狀態碼: $http_code${NC}" >&2
+    echo -e "${BLUE}[DEBUG] API 原始回應長度: ${#response} 字元${NC}" >&2
+    if [ ${#response} -gt 0 ]; then
+      echo -e "${BLUE}[DEBUG] API 回應內容:${NC}" >&2
+      echo "$response" | jq '.' 2>/dev/null || echo "$response" >&2
     else
-        echo -e "${RED}Gemini API 無有效回應，切換到其他 API${NC}" >&2
-        if [ -z "${DEBUG}" ]; then
-            echo -e "${YELLOW}提示: 使用 DEBUG=1 git auto-commit 查看詳細錯誤${NC}" >&2
-        fi
-        generate_commit_messages_claude "$diff_summary"
+      echo -e "${RED}[DEBUG] API 回應為空${NC}" >&2
     fi
+  fi
+
+  # 檢查 HTTP 狀態碼
+  if [ "$http_code" != "200" ]; then
+    echo -e "${RED}Gemini API HTTP 錯誤: $http_code${NC}" >&2
+    if [ "$http_code" == "404" ]; then
+      echo -e "${YELLOW}模型 '$model' 可能不存在${NC}" >&2
+      echo -e "${YELLOW}請使用: export GEMINI_MODEL=\"gemini-2.5-flash\"${NC}" >&2
+    elif [ "$http_code" == "403" ]; then
+      echo -e "${YELLOW}API Key 可能無效或沒有權限${NC}" >&2
+    fi
+    generate_commit_messages_claude "$diff_summary"
+    return
+  fi
+
+  # 檢查 API 錯誤
+  local error_msg
+  error_msg=$(echo "$response" | jq -r '.error.message' 2>/dev/null)
+  if [ -n "$error_msg" ] && [ "$error_msg" != "null" ]; then
+    echo -e "${RED}Gemini API 錯誤: $error_msg${NC}" >&2
+
+    # 如果是模型錯誤，建議使用正確的模型
+    if [[ "$error_msg" == *"not found"* ]] || [[ "$error_msg" == *"not supported"* ]]; then
+      echo -e "${YELLOW}提示: 嘗試使用 gemini-2.5-flash 或 gemini-2.5-pro${NC}" >&2
+      echo -e "${YELLOW}設定: export GEMINI_MODEL=\"gemini-2.5-flash\"${NC}" >&2
+    fi
+
+    generate_commit_messages_claude "$diff_summary"
+    return
+  fi
+
+  # Gemini 回應格式較複雜，需要特別處理
+  local content
+  content=$(echo "$response" | jq -r '.candidates[0].content.parts[0].text' 2>/dev/null)
+
+  if [ -n "$content" ] && [ "$content" != "null" ]; then
+    # DEBUG: 顯示提取的內容
+    if [ -n "${DEBUG}" ]; then
+      echo -e "${BLUE}[DEBUG] 提取的內容:${NC}" >&2
+      echo "$content" >&2
+    fi
+
+    # 清理可能的 markdown 代碼塊標記和多餘空白
+    content=$(echo "$content" | sed 's/```json//g' | sed 's/```//g' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+
+    # 嘗試多種解析方式
+    local parsed_messages=""
+
+    # 方法 1: 直接解析 JSON array
+    parsed_messages=$(echo "$content" | jq -r '.[]' 2>/dev/null)
+
+    # 方法 2: 如果失敗，嘗試提取 JSON array（可能被其他文字包圍）
+    if [ -z "$parsed_messages" ]; then
+      # 嘗試提取 [...] 格式的 JSON
+      local json_array
+      json_array=$(echo "$content" | grep -o '\[.*\]' | head -1)
+      if [ -n "$json_array" ]; then
+        parsed_messages=$(echo "$json_array" | jq -r '.[]' 2>/dev/null)
+      fi
+    fi
+
+    # 方法 3: 如果還是失敗，直接匹配 commit message 格式
+    if [ -z "$parsed_messages" ]; then
+      parsed_messages=$(echo "$content" | grep -oE '"(feat|fix|docs|style|refactor|perf|test|build|ci|chore):[^"]*"' | sed 's/"//g' | head -5)
+    fi
+
+    # 方法 4: 最後嘗試不帶引號的格式
+    if [ -z "$parsed_messages" ]; then
+      parsed_messages=$(echo "$content" | grep -E '^[[:space:]]*(feat|fix|docs|style|refactor|perf|test|build|ci|chore):' | sed 's/^[[:space:]]*//' | head -5)
+    fi
+
+    if [ -n "$parsed_messages" ]; then
+      echo "$parsed_messages"
+    else
+      echo -e "${RED}無法解析 Gemini 回應格式，切換到其他 API${NC}" >&2
+      if [ -n "${DEBUG}" ]; then
+        echo -e "${YELLOW}[DEBUG] 無法解析的內容: $content${NC}" >&2
+      fi
+      generate_commit_messages_claude "$diff_summary"
+    fi
+  else
+    echo -e "${RED}Gemini API 無有效回應，切換到其他 API${NC}" >&2
+    if [ -z "${DEBUG}" ]; then
+      echo -e "${YELLOW}提示: 使用 DEBUG=1 git auto-commit 查看詳細錯誤${NC}" >&2
+    fi
+    generate_commit_messages_claude "$diff_summary"
+  fi
 }
 
 # 使用 Anthropic Claude API 生成 commit messages
 generate_commit_messages_claude() {
-    local diff_summary="$1"
-    local api_key="${ANTHROPIC_API_KEY}"
-    
-    if [ -z "$api_key" ]; then
-        echo -e "${YELLOW}未設定 ANTHROPIC_API_KEY，嘗試使用 OpenAI...${NC}" >&2
-        generate_commit_messages_openai "$diff_summary"
-        return
-    fi
-    
-    local prompt="Based on this git diff, generate exactly 5 commit messages following conventional commit format (type: description). Return ONLY a JSON array of strings:
+  local diff_summary="$1"
+  local api_key="${ANTHROPIC_API_KEY}"
+
+  if [ -z "$api_key" ]; then
+    echo -e "${YELLOW}未設定 ANTHROPIC_API_KEY，嘗試使用 OpenAI...${NC}" >&2
+    generate_commit_messages_openai "$diff_summary"
+    return
+  fi
+
+  local prompt="Based on this git diff, generate exactly 5 commit messages following conventional commit format (type: description). Return ONLY a JSON array of strings:
 
 $diff_summary"
 
-    local response
-    response=$(curl -s https://api.anthropic.com/v1/messages \
-        -H "content-type: application/json" \
-        -H "x-api-key: $api_key" \
-        -H "anthropic-version: 2023-06-01" \
-        -d "$(jq -n \
-            --arg prompt "$prompt" \
-            '{
+  local response
+  response=$(curl -s https://api.anthropic.com/v1/messages \
+    -H "content-type: application/json" \
+    -H "x-api-key: $api_key" \
+    -H "anthropic-version: 2023-06-01" \
+    -d "$(jq -n \
+      --arg prompt "$prompt" \
+      '{
                 model: "claude-3-haiku-20240307",
                 max_tokens: 300,
                 messages: [{role: "user", content: $prompt}]
             }')")
-    
-    echo "$response" | jq -r '.content[0].text' | jq -r '.[]' 2>/dev/null || {
-        generate_commit_messages_openai "$diff_summary"
-    }
+
+  echo "$response" | jq -r '.content[0].text' | jq -r '.[]' 2>/dev/null || {
+    generate_commit_messages_openai "$diff_summary"
+  }
 }
 
 # 備用：生成基本的 commit messages（當 AI 不可用時）
 generate_fallback_messages() {
-    local diff_summary="$1"
-    
-    # 分析變更的檔案
-    local changed_files
-    changed_files=$(git diff --staged --name-only | head -5)
-    
-    local file_count
-    file_count=$(git diff --staged --name-only | wc -l | tr -d ' ')
-    
-    local first_file
-    first_file=$(echo "$changed_files" | head -1 | xargs basename 2>/dev/null || echo "files")
-    
-    # 嘗試從檔案路徑推測模組名稱（取目錄名或檔名前綴）
-    local module=""
-    local first_path
-    first_path=$(echo "$changed_files" | head -1)
-    
-    if [[ "$first_path" == *"/"* ]]; then
-        # 有路徑，取第一層目錄或最後一層目錄作為模組
-        module=$(echo "$first_path" | cut -d'/' -f1)
-        if [ "$module" == "src" ] || [ "$module" == "lib" ] || [ "$module" == "test" ]; then
-            # 如果是通用目錄，取下一層
-            module=$(echo "$first_path" | cut -d'/' -f2 | cut -d'.' -f1)
-        fi
-    else
-        # 沒有路徑，從檔名推測
-        module=$(echo "$first_file" | cut -d'.' -f1 | cut -d'_' -f1)
+  local diff_summary="$1"
+
+  # 分析變更的檔案
+  local changed_files
+  changed_files=$(git diff --staged --name-only | head -5)
+
+  local file_count
+  file_count=$(git diff --staged --name-only | wc -l | tr -d ' ')
+
+  local first_file
+  first_file=$(echo "$changed_files" | head -1 | xargs basename 2>/dev/null || echo "files")
+
+  # 嘗試從檔案路徑推測模組名稱（取目錄名或檔名前綴）
+  local module=""
+  local first_path
+  first_path=$(echo "$changed_files" | head -1)
+
+  if [[ "$first_path" == *"/"* ]]; then
+    # 有路徑，取第一層目錄或最後一層目錄作為模組
+    module=$(echo "$first_path" | cut -d'/' -f1)
+    if [ "$module" == "src" ] || [ "$module" == "lib" ] || [ "$module" == "test" ]; then
+      # 如果是通用目錄，取下一層
+      module=$(echo "$first_path" | cut -d'/' -f2 | cut -d'.' -f1)
     fi
-    
-    # 如果推測失敗，使用通用名稱
-    [ -z "$module" ] && module="core"
-    
-    # 生成基本的 commit messages（帶 scope）
-    echo "feat($module): Update $first_file"
-    echo "fix($module): Fix issues in $file_count file(s)"
-    echo "refactor($module): Refactor $first_file"
-    echo "chore($module): Update $file_count file(s)"
-    echo "docs: Update documentation"
+  else
+    # 沒有路徑，從檔名推測
+    module=$(echo "$first_file" | cut -d'.' -f1 | cut -d'_' -f1)
+  fi
+
+  # 如果推測失敗，使用通用名稱
+  [ -z "$module" ] && module="core"
+
+  # 生成基本的 commit messages（帶 scope）
+  echo "feat($module): Update $first_file"
+  echo "fix($module): Fix issues in $file_count file(s)"
+  echo "refactor($module): Refactor $first_file"
+  echo "chore($module): Update $file_count file(s)"
+  echo "docs: Update documentation"
 }
 
 # 選擇 AI 提供者（依據環境變數優先順序）
 select_ai_provider() {
-    # 可透過 PREFERRED_AI_PROVIDER 環境變數指定優先使用的 API
-    if [ -n "${PREFERRED_AI_PROVIDER}" ]; then
-        case "${PREFERRED_AI_PROVIDER}" in
-            "gemini")
-                [ -n "${GEMINI_API_KEY}" ] && echo "gemini" && return
-                ;;
-            "claude")
-                [ -n "${ANTHROPIC_API_KEY}" ] && echo "claude" && return
-                ;;
-            "openai")
-                [ -n "${OPENAI_API_KEY}" ] && echo "openai" && return
-                ;;
-        esac
-    fi
-    
-    # 預設優先順序：Gemini > Claude > OpenAI
-    if [ -n "${GEMINI_API_KEY}" ]; then
-        echo "gemini"
-    elif [ -n "${ANTHROPIC_API_KEY}" ]; then
-        echo "claude"
-    elif [ -n "${OPENAI_API_KEY}" ]; then
-        echo "openai"
-    else
-        echo "none"
-    fi
+  # 可透過 PREFERRED_AI_PROVIDER 環境變數指定優先使用的 API
+  if [ -n "${PREFERRED_AI_PROVIDER}" ]; then
+    case "${PREFERRED_AI_PROVIDER}" in
+    "gemini")
+      [ -n "${GEMINI_API_KEY}" ] && echo "gemini" && return
+      ;;
+    "claude")
+      [ -n "${ANTHROPIC_API_KEY}" ] && echo "claude" && return
+      ;;
+    "openai")
+      [ -n "${OPENAI_API_KEY}" ] && echo "openai" && return
+      ;;
+    esac
+  fi
+
+  # 預設優先順序：Gemini > Claude > OpenAI
+  if [ -n "${GEMINI_API_KEY}" ]; then
+    echo "gemini"
+  elif [ -n "${ANTHROPIC_API_KEY}" ]; then
+    echo "claude"
+  elif [ -n "${OPENAI_API_KEY}" ]; then
+    echo "openai"
+  else
+    echo "none"
+  fi
 }
 
 # 顯示可用的 AI 服務狀態
 show_ai_status() {
-    echo -e "${BLUE}📊 AI 服務狀態:${NC}"
-    
-    if [ -n "${GEMINI_API_KEY}" ]; then
-        local model="${GEMINI_MODEL:-gemini-2.5-flash}"
-        echo -e "  ${GREEN}✓${NC} Google Gemini (已設定, 模型: $model)"
-    else
-        echo -e "  ${YELLOW}○${NC} Google Gemini (未設定 GEMINI_API_KEY)"
-    fi
-    
-    if [ -n "${ANTHROPIC_API_KEY}" ]; then
-        echo -e "  ${GREEN}✓${NC} Anthropic Claude (已設定)"
-    else
-        echo -e "  ${YELLOW}○${NC} Anthropic Claude (未設定 ANTHROPIC_API_KEY)"
-    fi
-    
-    if [ -n "${OPENAI_API_KEY}" ]; then
-        echo -e "  ${GREEN}✓${NC} OpenAI GPT (已設定)"
-    else
-        echo -e "  ${YELLOW}○${NC} OpenAI GPT (未設定 OPENAI_API_KEY)"
-    fi
-    
-    if [ -n "${PREFERRED_AI_PROVIDER}" ]; then
-        echo -e "  ${BLUE}★${NC} 優先使用: ${PREFERRED_AI_PROVIDER}"
-    fi
-    echo ""
+  echo -e "${BLUE}📊 AI 服務狀態:${NC}"
+
+  if [ -n "${GEMINI_API_KEY}" ]; then
+    local model="${GEMINI_MODEL:-gemini-2.5-flash}"
+    echo -e "  ${GREEN}✓${NC} Google Gemini (已設定, 模型: $model)"
+  else
+    echo -e "  ${YELLOW}○${NC} Google Gemini (未設定 GEMINI_API_KEY)"
+  fi
+
+  if [ -n "${ANTHROPIC_API_KEY}" ]; then
+    echo -e "  ${GREEN}✓${NC} Anthropic Claude (已設定)"
+  else
+    echo -e "  ${YELLOW}○${NC} Anthropic Claude (未設定 ANTHROPIC_API_KEY)"
+  fi
+
+  if [ -n "${OPENAI_API_KEY}" ]; then
+    echo -e "  ${GREEN}✓${NC} OpenAI GPT (已設定)"
+  else
+    echo -e "  ${YELLOW}○${NC} OpenAI GPT (未設定 OPENAI_API_KEY)"
+  fi
+
+  if [ -n "${PREFERRED_AI_PROVIDER}" ]; then
+    echo -e "  ${BLUE}★${NC} 優先使用: ${PREFERRED_AI_PROVIDER}"
+  fi
+  echo ""
 }
 
 # 主要功能
 main() {
-    echo -e "${BLUE}🤖 Git Auto-Commit with AI${NC}"
-    echo ""
-    
-    # 檢查依賴
-    check_dependencies
-    
-    # 顯示 AI 服務狀態
-    show_ai_status
-    
-    # 檢查 staged changes
-    check_staged_changes
-    
-    # 顯示目前的變更
-    echo -e "${GREEN}📝 Staged changes:${NC}"
-    git diff --staged --stat
-    echo ""
-    
-    # 取得 diff 摘要
-    echo -e "${YELLOW}🔍 分析變更內容...${NC}"
-    local diff_summary
-    diff_summary=$(get_diff_summary)
-    
-    # 選擇 AI 提供者並生成 commit messages
-    echo -e "${YELLOW}💭 使用 AI 生成 commit messages...${NC}"
-    local ai_provider
-    ai_provider=$(select_ai_provider)
-    
-    local commit_messages
-    case "$ai_provider" in
-        "gemini")
-            local model="${GEMINI_MODEL:-gemini-2.5-flash}"
-            echo "使用 Google Gemini API (${model})..."
-            commit_messages=$(generate_commit_messages_gemini "$diff_summary")
-            ;;
-        "claude")
-            echo "使用 Claude API..."
-            commit_messages=$(generate_commit_messages_claude "$diff_summary")
-            ;;
-        "openai")
-            echo "使用 OpenAI API..."
-            commit_messages=$(generate_commit_messages_openai "$diff_summary")
-            ;;
-        *)
-            echo -e "${YELLOW}未設定 API key，使用基本選項${NC}"
-            echo -e "${YELLOW}提示：設定以下任一環境變數來啟用 AI：${NC}"
-            echo -e "  export GEMINI_API_KEY='your-key'    # Google Gemini"
-            echo -e "  export ANTHROPIC_API_KEY='your-key' # Claude"
-            echo -e "  export OPENAI_API_KEY='your-key'    # OpenAI"
-            commit_messages=$(generate_fallback_messages "$diff_summary")
-            ;;
-    esac
-    
-    # 加入自訂選項
-    commit_messages=$(cat <<EOF
+  echo -e "${BLUE}🤖 Git Auto-Commit with AI${NC}"
+  echo ""
+
+  # 檢查依賴
+  check_dependencies
+
+  # 顯示 AI 服務狀態
+  show_ai_status
+
+  # 檢查 staged changes
+  check_staged_changes
+
+  # 顯示目前的變更
+  echo -e "${GREEN}📝 Staged changes:${NC}"
+  git diff --staged --stat
+  echo ""
+
+  # 取得 diff 摘要
+  echo -e "${YELLOW}🔍 分析變更內容...${NC}"
+  local diff_summary
+  diff_summary=$(get_diff_summary)
+
+  # 選擇 AI 提供者並生成 commit messages
+  echo -e "${YELLOW}💭 使用 AI 生成 commit messages...${NC}"
+  local ai_provider
+  ai_provider=$(select_ai_provider)
+
+  local commit_messages
+  case "$ai_provider" in
+  "gemini")
+    local model="${GEMINI_MODEL:-gemini-2.5-flash}"
+    echo "使用 Google Gemini API (${model})..."
+    commit_messages=$(generate_commit_messages_gemini "$diff_summary")
+    ;;
+  "claude")
+    echo "使用 Claude API..."
+    commit_messages=$(generate_commit_messages_claude "$diff_summary")
+    ;;
+  "openai")
+    echo "使用 OpenAI API..."
+    commit_messages=$(generate_commit_messages_openai "$diff_summary")
+    ;;
+  *)
+    echo -e "${YELLOW}未設定 API key，使用基本選項${NC}"
+    echo -e "${YELLOW}提示：設定以下任一環境變數來啟用 AI：${NC}"
+    echo -e "  export GEMINI_API_KEY='your-key'    # Google Gemini"
+    echo -e "  export ANTHROPIC_API_KEY='your-key' # Claude"
+    echo -e "  export OPENAI_API_KEY='your-key'    # OpenAI"
+    commit_messages=$(generate_fallback_messages "$diff_summary")
+    ;;
+  esac
+
+  # 加入自訂選項
+  commit_messages=$(
+    cat <<EOF
 $commit_messages
 [自訂] 輸入自己的 commit message
 [取消] 不要 commit
 EOF
-)
-    
-    # 使用 fzf 選擇
-    echo ""
-    echo -e "${GREEN}📋 請選擇一個 commit message:${NC}"
-    local selected
-    selected=$(echo "$commit_messages" | fzf \
-        --height=50% \
-        --layout=reverse \
-        --border \
-        --prompt="選擇 commit message > " \
-        --preview="git diff --staged --color=always" \
-        --preview-window=right:50%:wrap)
-    
-    # 處理選擇結果
-    case "$selected" in
-        "[自訂]"*)
-            echo -e "${BLUE}請輸入您的 commit message:${NC}"
-            read -r custom_message
-            if [ -n "$custom_message" ]; then
-                git commit -m "$custom_message"
-                echo -e "${GREEN}✅ 已使用自訂 message commit！${NC}"
-            else
-                echo -e "${RED}❌ 取消 commit${NC}"
-                exit 1
-            fi
-            ;;
-        "[取消]"*)
-            echo -e "${YELLOW}❌ 取消 commit${NC}"
-            exit 0
-            ;;
-        *)
-            git commit -m "$selected"
-            echo -e "${GREEN}✅ 成功 commit！${NC}"
-            echo -e "${BLUE}Commit message: $selected${NC}"
-            ;;
-    esac
-    
-    # 顯示 commit 結果
-    echo ""
-    echo -e "${GREEN}📊 最新的 commit:${NC}"
-    git log --oneline -1
+  )
+
+  # 使用 fzf 選擇
+  echo ""
+  echo -e "${GREEN}📋 請選擇一個 commit message:${NC}"
+  local selected
+  selected=$(echo "$commit_messages" | fzf \
+    --height=50% \
+    --layout=reverse \
+    --border \
+    --prompt="選擇 commit message > " \
+    --preview="git diff --staged --color=always" \
+    --preview-window=right:50%:wrap)
+
+  # 處理選擇結果
+  case "$selected" in
+  "[自訂]"*)
+    echo -e "${BLUE}請輸入您的 commit message:${NC}"
+    read -r custom_message
+    if [ -n "$custom_message" ]; then
+      git commit -m "$custom_message"
+      echo -e "${GREEN}✅ 已使用自訂 message commit！${NC}"
+    else
+      echo -e "${RED}❌ 取消 commit${NC}"
+      exit 1
+    fi
+    ;;
+  "[取消]"*)
+    echo -e "${YELLOW}❌ 取消 commit${NC}"
+    exit 0
+    ;;
+  *)
+    git commit -m "$selected"
+    echo -e "${GREEN}✅ 成功 commit！${NC}"
+    echo -e "${BLUE}Commit message: $selected${NC}"
+    ;;
+  esac
+
+  # 顯示 commit 結果
+  echo ""
+  echo -e "${GREEN}📊 最新的 commit:${NC}"
+  git log --oneline -1
 }
 
 # 執行主程式
 main "$@"
+
